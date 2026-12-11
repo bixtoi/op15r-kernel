@@ -116,8 +116,10 @@ Findings that need follow-up:
   it does, a rebuilt kernel runs games without it. To be checked against the stock boot image.
 - **225 modules report symbol CRC mismatches and load.** Expected: see [design.md](design.md).
 - **Warnings from vendor modules.** Five `proc_register` warnings (`/proc/oplus_mem` and `/proc/task_info`
-  registered twice by OnePlus modules) and one in the touch driver. They come from vendor code; whether the
-  stock kernel shows the same has not been checked.
+  registered twice by OnePlus modules), one in the touch driver, and one `WARN_ON_ONCE` in `mm/slub.c`
+  (`new_slab`: a OnePlus scheduling-information module allocates with `__GFP_ZERO` from a cache that has a
+  constructor). All are raised by vendor code running against unmodified kernel code, so the stock kernel
+  is expected to show them too; that has not been checked.
 - **Leftovers of a previous root solution can load at the first boot.** On the test phone the previous
   solution's daemon was still installed during the first boot and loaded its own kernel module. See
   [flashing.md](flashing.md).
