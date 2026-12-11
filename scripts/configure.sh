@@ -100,7 +100,8 @@ say "release string & build banner: report the stock kernel identity"
 # Stock:  6.12.69 + "-android16-6" (Kleaf: BRANCH + KMI_GENERATION) + "-g<sha>-ab<build>" (git + Google build
 # number) + "-4k" (CONFIG_LOCALVERSION). An unstamped Kleaf build puts "-maybe-dirty" where the git part goes;
 # put the stock value there instead, so uname -r, /proc/version and module vermagic are the stock strings.
-# The stock modules are only loaded when their vermagic equals the kernel's release string.
+# Module loading does not depend on this: for modules with symbol CRCs the kernel ignores the release part
+# of vermagic. It is done so that the kernel identifies itself exactly as the stock kernel does.
 sed -i 's/-dirty//' scripts/setlocalversion
 STAMP=../build/kernel/kleaf/impl/stamp.bzl
 [ -f "$STAMP" ] || die "$STAMP not found"

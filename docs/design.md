@@ -46,10 +46,12 @@ were compiled against one exact kernel commit.
 We build that same commit: `android16-6.12-2026-03_r70`, read from the `vermagic` string of the stock
 modules. `sync-source.sh` checks out the tag and verifies the commit prefix.
 
-The kernel loads a module only if the module's `vermagic` equals the kernel's release string. An
-unmodified Kleaf build would report `6.12.69-android16-6-maybe-dirty-4k`, and no stock module would load.
-`configure.sh` therefore sets the release string and build timestamp to the stock values. `verify.sh`
-checks that the built image reports exactly `STOCK_RELEASE`.
+The build also reports the stock release string and build timestamp. An unmodified Kleaf build would
+report `6.12.69-android16-6-maybe-dirty-4k`. This is not required for module loading: for modules that
+carry symbol CRCs, as the stock modules do, the kernel ignores the release part of `vermagic`
+(`same_magic()` in `kernel/module/version.c`). We set the stock values so that the kernel identifies itself
+exactly as the stock kernel does to apps and tools that read `uname`. `verify.sh` checks that the built
+image reports exactly `STOCK_RELEASE`.
 
 ## Vendor module compatibility
 
