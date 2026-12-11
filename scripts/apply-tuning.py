@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
 """
-Change compile-time defaults in the kernel image. No structure layout, exported symbol or CFI type changes,
+Change a compile-time default in the kernel image. No structure layout, exported symbol or CFI type changes,
 so the stock vendor modules are unaffected.
 
-    apply-tuning.py <kernel/common> [--memory] [--sched-slice]
-
-  --memory       mm/compaction.c  sysctl_compaction_proactiveness  20    -> 0
-                 mm/page_alloc.c  watermark_boost_factor           15000 -> 0
-                 Both remain writable at run time (vm.compaction_proactiveness, vm.watermark_boost_factor).
-                 Compaction on demand and kswapd are not changed.
+    apply-tuning.py <kernel/common> --sched-slice
 
   --sched-slice  kernel/sched/fair.c  sysctl_sched_base_slice  700000 ns -> 500000 ns
                  The kernel scales the value by 1 + ilog2(min(cpus, 8)), so eight cores go from 2.8 ms to
-                 2.0 ms. Remains writable at run time (/sys/kernel/debug/sched/base_slice_ns).
+                 2.0 ms. On the OnePlus 15R nothing overrides the stock value after boot (measured on the
+                 device: /sys/kernel/debug/sched/base_slice_ns reads 2800000), so this default takes effect.
 
 Every anchor must match exactly once, otherwise the build stops. See docs/tuning.md for the rationale and
 for what has and has not been measured on the device.
@@ -36,26 +32,9 @@ def edit_exact(path: pathlib.Path, pairs) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("root")
-    ap.add_argument("--memory", action="store_true")
     ap.add_argument("--sched-slice", action="store_true")
     args = ap.parse_args()
     root = pathlib.Path(args.root)
-
-    if args.memory:
-        edit_exact(
-            root / "mm/compaction.c",
-            [(
-                "static unsigned int __read_mostly sysctl_compaction_proactiveness = 20;\n",
-                "static unsigned int __read_mostly sysctl_compaction_proactiveness = 0;\n",
-            )],
-        )
-        edit_exact(
-            root / "mm/page_alloc.c",
-            [(
-                "static int watermark_boost_factor __read_mostly = 15000;\n",
-                "static int watermark_boost_factor __read_mostly = 0;\n",
-            )],
-        )
 
     if args.sched_slice:
         edit_exact(
@@ -69,8 +48,7 @@ def main() -> None:
                 "static unsigned int normalized_sysctl_sched_base_slice\t= 500000ULL;\n",
             )],
         )
-
-    if not (args.memory or args.sched_slice):
+    else:
         print("tuning: nothing selected")
 
 

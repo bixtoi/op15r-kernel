@@ -17,7 +17,6 @@
 #   WITH_NTSYNC / WITH_BBRV3 / WITH_UNICODE   true | false
 #   WITH_TUNING        true | false   base tuning set
 #   TUNING_SKIP        base tuning patches to leave out, space-separated
-#   WITH_MEMORY_TUNING true | false   proactive compaction and watermark boosting off by default
 #   WITH_SCHED_SLICE   true | false   shorter EEVDF base slice
 #
 # Order matters: KernelSU and SUSFS first (they modify fs/ and include/linux/), then NoMount, Baseband
@@ -470,14 +469,11 @@ else
 fi
 
 # --------------------------------------------------------------------------------------------------------
-say "14/14 Image-level defaults (scripts/apply-tuning.py)"
-TUNE_ARGS=()
-[ "${WITH_MEMORY_TUNING:-true}" = true ] && TUNE_ARGS+=(--memory)
-[ "${WITH_SCHED_SLICE:-false}" = true ] && TUNE_ARGS+=(--sched-slice)
-if [ "${#TUNE_ARGS[@]}" -gt 0 ]; then
-  python3 "$HERE/scripts/apply-tuning.py" "$PWD" "${TUNE_ARGS[@]}"
+say "14/14 Scheduler base slice (scripts/apply-tuning.py)"
+if [ "${WITH_SCHED_SLICE:-false}" = true ]; then
+  python3 "$HERE/scripts/apply-tuning.py" "$PWD" --sched-slice
 else
-  echo "skipped (WITH_MEMORY_TUNING=false, WITH_SCHED_SLICE=false)"
+  echo "skipped (WITH_SCHED_SLICE=false)"
 fi
 
 say "integration finished cleanly"

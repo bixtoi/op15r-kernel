@@ -26,9 +26,17 @@ echo "=== DEFAULTS ==="
 # Vendor init scripts may overwrite any of these after boot; the values here are what is in effect now.
 sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc vm.vfs_cache_pressure \
        vm.compaction_proactiveness vm.watermark_boost_factor 2>&1
+# debugfs is not mounted on this phone after boot; the line is printed only if it has been mounted by hand.
 [ -r /sys/kernel/debug/sched/base_slice_ns ] && echo "sched base_slice_ns: $(cat /sys/kernel/debug/sched/base_slice_ns) (stock 2800000)"
 [ -r /sys/module/workqueue/parameters/power_efficient ] && echo "workqueue.power_efficient: $(cat /sys/module/workqueue/parameters/power_efficient)"
-[ -r /sys/power/pm_freeze_timeout ] && echo "pm_freeze_timeout: $(cat /sys/power/pm_freeze_timeout) ms (stock 20000)"
+[ -r /sys/power/pm_freeze_timeout ] && echo "pm_freeze_timeout: $(cat /sys/power/pm_freeze_timeout) ms (OnePlus init sets 10000)"
+[ -r /sys/kernel/mm/lru_gen/enabled ] && echo "lru_gen enabled: $(cat /sys/kernel/mm/lru_gen/enabled) (the OnePlus memory daemon sets 0x0000)"
+
+echo "=== SUSPEND ==="
+for f in success fail failed_freeze failed_suspend last_failed_step; do
+  [ -r /sys/power/suspend_stats/$f ] && echo "$f: $(cat /sys/power/suspend_stats/$f)"
+done
+echo "freeze timeouts in the kernel log: $(dmesg | grep -cE 'Freezing .* failed after') (aborts on a pending wakeup are normal and not counted)"
 
 echo "=== RUNTIME ==="
 echo "LSM: $(cat /sys/kernel/security/lsm)"

@@ -40,10 +40,6 @@ on:
         description: "Base tuning patches to leave out, space-separated (empty = all 18)"
         type: string
         default: "reduce_freeze_timeout increase_ext4_default_commit_age"
-      memory_tuning:
-        description: "Proactive compaction and watermark boosting off by default"
-        type: boolean
-        default: true
       sched_slice:
         description: "Shorter EEVDF base slice (2.8 ms to 2.0 ms on eight cores). Not yet validated on the device"
         type: boolean
@@ -81,7 +77,7 @@ defaults:
     shell: bash
 
 concurrency:
-  group: build-${{ github.ref }}-${{ inputs.stage }}-${{ inputs.lto }}-${{ inputs.rust_mode }}-${{ inputs.full_lto_inline }}-${{ inputs.sched_slice }}-${{ inputs.memory_tuning }}
+  group: build-${{ github.ref }}-${{ inputs.stage }}-${{ inputs.lto }}-${{ inputs.rust_mode }}-${{ inputs.full_lto_inline }}-${{ inputs.sched_slice }}
   cancel-in-progress: false
 
 env:
@@ -93,7 +89,6 @@ env:
   FULL_LTO_INLINE: ${{ inputs.full_lto_inline }}
   WITH_TUNING: ${{ inputs.tuning }}
   TUNING_SKIP: ${{ inputs.tuning_skip }}
-  WITH_MEMORY_TUNING: ${{ inputs.memory_tuning }}
   WITH_SCHED_SLICE: ${{ inputs.sched_slice }}
   WITH_WQ_POWER_EFFICIENT: ${{ inputs.wq_power_efficient }}
   WITH_BBRV3: ${{ inputs.bbrv3 }}
@@ -460,7 +455,7 @@ jobs:
             echo "- **LTO:** \`$LTO\` (Rust mode \`$RUST_MODE\`; the full-LTO inline threshold \`${FULL_LTO_INLINE}\` applies to lto=full only)"
             echo "- **Root:** KernelSU @ \`${KSU_SHORT}\` (version \`${KSU_KERNEL_VERSION}\`), shipped with \`$(basename "$MANAGER_APK")\`"
             echo "- **Components:** SUSFS, NoMount \`v2.3.1\`, Baseband Guard, NTSync (\`$WITH_NTSYNC\`), BBRv3 default (\`$WITH_BBRV3\`), fq_codel default qdisc"
-            echo "- **Tuning:** base set (\`$WITH_TUNING\`, left out: \`${TUNING_SKIP:-none}\`), memory defaults (\`$WITH_MEMORY_TUNING\`), scheduler slice (\`$WITH_SCHED_SLICE\`), power-efficient workqueues (\`$WITH_WQ_POWER_EFFICIENT\`)"
+            echo "- **Tuning:** base set (\`$WITH_TUNING\`, left out: \`${TUNING_SKIP:-none}\`), scheduler slice (\`$WITH_SCHED_SLICE\`), power-efficient workqueues (\`$WITH_WQ_POWER_EFFICIENT\`)"
             echo
             echo "| Component | Pinned commit |"
             echo "|---|---|"

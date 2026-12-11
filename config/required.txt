@@ -25,7 +25,8 @@ CONFIG_NOMOUNT=y
 CONFIG_BBG=y
 CONFIG_BPF_LSM=y
 
-# ---- Memory: MGLRU as in stock. The stock OnePlus zram module and its settings are not touched ---------
+# ---- Memory: MGLRU built and enabled at boot, as in stock. On this phone the OnePlus memory daemon turns
+# it off again at run time (docs/tuning.md). The stock zram module and its settings are not touched ------
 CONFIG_LRU_GEN=y
 CONFIG_LRU_GEN_ENABLED=y
 
