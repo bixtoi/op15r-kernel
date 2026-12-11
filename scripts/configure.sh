@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Write the required options (config/required.txt plus workflow inputs, and the BBRv3 or BBRv1 default) into
+# gki_defconfig, then configure Kleaf so that the stock OnePlus 15R vendor modules load.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+source "$HERE/pins.env"
+source "$HERE/scripts/lib.sh"
+: "${KROOT:?}" "${WORK:?}"
+K="$KROOT/common"
+cd "$K"
+DEFCONFIG=arch/arm64/configs/gki_defconfig
+[ -f "$DEFCONFIG" ] || die "$DEFCONFIG missing"
+
+REQ="$WORK/required.effective.txt"
+required_config "$REQ"
+
+say "defconfig: apply config/required.txt (+ workflow inputs)"
+grep -RhoE '^[[:space:]]*(menu)?config[[:space:]]+[A-Za-z0-9_]+' --include='Kconfig*' . | awk '{print $NF}' | sort -u > "$WORK/kconfig-symbols.txt"
+echo "$(wc -l < "$WORK/kconfig-symbols.txt") Kconfig symbols in patched tree"
+sed 's/^/CONFIG_/' "$WORK/kconfig-symbols.txt" > "$WORK/kconfig-symbols.cfg"
+
+unknown=()
+while IFS= read -r line; do
+  line="${line%%#*}"; line="$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"; [ -z "$line" ] && continue
+  grep -qxF "${line%%=*}" "$WORK/kconfig-symbols.cfg" || unknown+=("${line%%=*}")
+done < "$REQ"
+if [ "${#unknown[@]}" -gt 0 ]; then
+  printf 'unknown Kconfig symbol: %s\n' "${unknown[@]}" >&2
+  die "${#unknown[@]} required option(s) do not exist in this tree"
+fi
+
+while IFS= read -r line; do
+  line="${line%%#*}"; line="$(echo "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"; [ -z "$line" ] && continue
+  key="${line%%=*}"; val="${line#*=}"
+  case "$val" in
+    y) bash scripts/config --file "$DEFCONFIG" --enable "$key" ;;
+    n) bash scripts/config --file "$DEFCONFIG" --disable "$key" ;;
+    \"*\") bash scripts/config --file "$DEFCONFIG" --set-str "$key" "${val//\"/}" ;;
+    *) bash scripts/config --file "$DEFCONFIG" --set-val "$key" "$val" ;;
+  esac
+done < "$REQ"
+
+# Enable BBRv3 as default if the BBRv3 patch landed; otherwise fall back to stock BBRv1
+if grep -qx 'TCP_CONG_BBR3' "$WORK/kconfig-symbols.txt"; then
+  echo "TCP congestion control: BBRv3 detected -> setting CONFIG_TCP_CONG_BBR3=y as default"
+  bash scripts/config --file "$DEFCONFIG" --enable CONFIG_TCP_CONG_BBR3
+  if grep -qx 'DEFAULT_BBR3' "$WORK/kconfig-symbols.txt"; then
+    bash scripts/config --file "$DEFCONFIG" --disable CONFIG_DEFAULT_CUBIC
+    bash scripts/config --file "$DEFCONFIG" --disable CONFIG_DEFAULT_BBR
+    bash scripts/config --file "$DEFCONFIG" --enable CONFIG_DEFAULT_BBR3
+    bash scripts/config --file "$DEFCONFIG" --set-str CONFIG_DEFAULT_TCP_CONG "bbr3"
+  else
+    bash scripts/config --file "$DEFCONFIG" --disable CONFIG_DEFAULT_CUBIC
+    bash scripts/config --file "$DEFCONFIG" --enable CONFIG_DEFAULT_BBR
+    bash scripts/config --file "$DEFCONFIG" --set-str CONFIG_DEFAULT_TCP_CONG "bbr"
+  fi
+else
+  echo "TCP congestion control: using stock BBR as default"
+  bash scripts/config --file "$DEFCONFIG" --disable CONFIG_DEFAULT_CUBIC
+  bash scripts/config --file "$DEFCONFIG" --enable CONFIG_DEFAULT_BBR
+  bash scripts/config --file "$DEFCONFIG" --set-str CONFIG_DEFAULT_TCP_CONG "bbr"
+fi
+
+grep -E '^CONFIG_(KSU|NOMOUNT|BBG|NTSYNC|RUST|SCHED_CLASS_EXT|ASHMEM|WQ_POWER_EFFICIENT_DEFAULT|TCP_CONG_BBR|DEFAULT_TCP_CONG|DEFAULT_NET_SCH)=' "$DEFCONFIG" || true
+
+say "build wiring (Kleaf)"
+python3 - BUILD.bazel <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+m = re.search(r'common_kernel\(\n    name = "kernel_aarch64",\n', s)
+if not m: sys.exit('BUILD.bazel: common_kernel(name = "kernel_aarch64") not found')
+end = s.index('\n)\n', m.end())
+if 'check_defconfig' in s[m.end():end]:
+    print('kernel_aarch64 already sets check_defconfig'); sys.exit(0)
+s = s[:m.end()] + '    check_defconfig = "disabled",\n' + s[m.end():]
+open(p, 'w').write(s); print('check_defconfig disabled on kernel_aarch64')
+PY
+sed -i 's/check_defconfig//' build.config.gki 2>/dev/null || true
+
+rm -rf android/abi_gki_protected_exports_*
+perl -0pi -e 's/^\s*"protected_exports_list"\s*:\s*"android\/abi_gki_protected_exports_aarch64",\s*\n//mg' BUILD.bazel
+perl -pi -e 's/^\s*protected_module_names_list\s*=\s*":[A-Za-z0-9_]*_protected_module_names",\s*\n//' BUILD.bazel
+grep -q 'protected_exports_list' BUILD.bazel && die "protected_exports_list still referenced"
+grep -q 'protected_module_names_list' BUILD.bazel && die "protected_module_names_list still referenced"
+echo "protected exports/module lists removed"
+
+VERSION_C=kernel/module/version.c
+grep -q 'bad_version:' "$VERSION_C" || die "$VERSION_C has no bad_version label"
+sed -i '/bad_version:/{:a;n;/return 0;/{s/return 0;/return 1;/;b};ba}' "$VERSION_C"
+grep -A6 'bad_version:' "$VERSION_C" | grep -q 'return 1;' || die "module CRC bypass was not applied"
+echo "module CRC bypass applied"
+
+# Android only lets unsigned modules import symbols that vendor modules export or that are on the KMI
+# list. The GKI modules in the phone's system_dlkm are signed with Google's build key, which this kernel
+# does not have, so six of them are refused with "Protected symbol": usbserial, ftdi_sio, cdc-acm,
+# 9pnet_fd, rfcomm and rust_binder. That restriction is left as stock: lifting it was part of a
+# combination that did not boot on the phone (see docs/validation.md).
+
+say "release string & build banner: report the stock kernel identity"
+# Stock:  6.12.69 + "-android16-6" (Kleaf: BRANCH + KMI_GENERATION) + "-g<sha>-ab<build>" (git + Google build
+# number) + "-4k" (CONFIG_LOCALVERSION). An unstamped Kleaf build puts "-maybe-dirty" where the git part goes;
+# put the stock value there instead, so uname -r, /proc/version and module vermagic are the stock strings.
+# The stock modules are only loaded when their vermagic equals the kernel's release string.
+sed -i 's/-dirty//' scripts/setlocalversion
+STAMP=../build/kernel/kleaf/impl/stamp.bzl
+[ -f "$STAMP" ] || die "$STAMP not found"
+ANCHOR="stable_scmversion_cmd = \"echo '-maybe-dirty'\""
+[ "$(grep -cF "$ANCHOR" "$STAMP")" = 1 ] || die "stamp.bzl: unstamped scmversion anchor moved"
+[[ "${STOCK_SCMVERSION:?}" =~ ^-g[0-9a-f]{12}-ab[0-9]+$ ]] || die "STOCK_SCMVERSION has an unexpected shape: $STOCK_SCMVERSION"
+sed -i "s/echo '-maybe-dirty'/echo '${STOCK_SCMVERSION}'/" "$STAMP"
+grep -qF "stable_scmversion_cmd = \"echo '${STOCK_SCMVERSION}'\"" "$STAMP" || die "stamp.bzl: stock scmversion not applied"
+echo "kernel release will be: $STOCK_RELEASE"
+
+# `uname -v`: an unstamped build says "Thu Jan  1 00:00:00 UTC 1970". Use the stock build's timestamp.
+TS_ANCHOR='build-timestamp = $(or $(KBUILD_BUILD_TIMESTAMP), $(build-timestamp-auto))'
+[ "$(grep -cxF "$TS_ANCHOR" init/Makefile)" = 1 ] || die "init/Makefile: build-timestamp anchor moved"
+[[ "${STOCK_UTS_TIMESTAMP:?}" =~ ^[A-Za-z0-9\ :]+$ ]] || die "STOCK_UTS_TIMESTAMP has unexpected characters"
+python3 - init/Makefile "$TS_ANCHOR" "build-timestamp = ${STOCK_UTS_TIMESTAMP}" <<'PY'
+import sys
+p, old, new = sys.argv[1:4]
+s = open(p, encoding="utf-8").read()
+if s.count(old + "\n") != 1:
+    sys.exit("init/Makefile: build-timestamp anchor not found exactly once")
+open(p, "w", encoding="utf-8").write(s.replace(old + "\n", new + "\n", 1))
+PY
+grep -qxF "build-timestamp = ${STOCK_UTS_TIMESTAMP}" init/Makefile || die "init/Makefile: stock build timestamp not applied"
+echo "uname -v will be: #1 SMP PREEMPT $STOCK_UTS_TIMESTAMP"
+
+if [ -f tools/bpf/resolve_btfids/Makefile ]; then
+  echo 'override KBUILD_HOSTLDFLAGS += --sysroot=/' >> tools/bpf/resolve_btfids/Makefile
+  echo 'override LDFLAGS += --sysroot=/' >> tools/bpf/resolve_btfids/Makefile
+fi
+
+EXCL="$(git rev-parse --git-path info/exclude)"; mkdir -p "$(dirname "$EXCL")"; echo '/NoMount/' >> "$EXCL"
+git add -A . >/dev/null 2>&1 || true
+git -c user.name=ci -c user.email=ci@localhost commit -qm "op15r-kernel: integrated tree" || true

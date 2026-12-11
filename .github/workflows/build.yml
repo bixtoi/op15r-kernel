@@ -1,0 +1,483 @@
+name: Build kernel
+
+# stage = dry-run : sync the source, apply every change, verify the final .config (no compile, about 12 minutes)
+# stage = build   : full compile, verification, AnyKernel3 zip and manager APK as workflow artifacts
+# stage = release : build, then publish a GitHub pre-release tagged to this commit (only if every check passes)
+#
+# See docs/building.md for what each input does and which combinations have been validated on the device.
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Build stage"
+        type: choice
+        options: [dry-run, build, release]
+        default: build
+      lto:
+        description: "Link-time optimisation (thin = validated default; none = Google's stock recipe)"
+        type: choice
+        options: [thin, full, none]
+        default: thin
+      rust_mode:
+        description: "Rust under LTO: keep = native Rust objects (validated with thin); drop = C ashmem driver"
+        type: choice
+        options: [keep, drop]
+        default: keep
+      full_lto_inline:
+        description: "lto=full only: link-time inline threshold (0 = smallest; default = LLVM's own threshold)"
+        type: string
+        default: "0"
+      max_image_mib:
+        description: "Ceiling for the Image image_size header field in MiB (bootloader safety gate)"
+        type: string
+        default: "47.0"
+      tuning:
+        description: "Apply the base tuning set (18 patches, minus tuning_skip)"
+        type: boolean
+        default: true
+      tuning_skip:
+        description: "Base tuning patches to leave out, space-separated (empty = all 18)"
+        type: string
+        default: "reduce_freeze_timeout increase_ext4_default_commit_age"
+      memory_tuning:
+        description: "Proactive compaction and watermark boosting off by default"
+        type: boolean
+        default: true
+      sched_slice:
+        description: "Shorter EEVDF base slice (2.8 ms to 2.0 ms on eight cores). Not yet validated on the device"
+        type: boolean
+        default: false
+      wq_power_efficient:
+        description: "CONFIG_WQ_POWER_EFFICIENT_DEFAULT (stock leaves it off)"
+        type: boolean
+        default: true
+      bbrv3:
+        description: "Apply the BBRv3 patch and make it the default (falls back to stock BBR if the patch drifts)"
+        type: boolean
+        default: true
+      ntsync:
+        description: "Build NTSync (/dev/ntsync, used by Winlator and GameHub)"
+        type: boolean
+        default: false
+      hide_adb:
+        description: "Hide the adbd and JDWP control sockets from app UIDs (blocks Android Studio debugging on the phone)"
+        type: boolean
+        default: true
+      ksu_quiet:
+        description: "KernelSU prints nothing to the kernel log (turn off to debug root problems)"
+        type: boolean
+        default: true
+      unicode:
+        description: "Apply the WildKernels Unicode bypass fix"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: build-${{ github.ref }}-${{ inputs.stage }}-${{ inputs.lto }}-${{ inputs.rust_mode }}-${{ inputs.full_lto_inline }}-${{ inputs.sched_slice }}-${{ inputs.memory_tuning }}
+  cancel-in-progress: false
+
+env:
+  KROOT: ${{ github.workspace }}/kernel
+  WORK: ${{ github.workspace }}/work
+  OUT: ${{ github.workspace }}/out
+  LTO: ${{ inputs.lto }}
+  RUST_MODE: ${{ inputs.rust_mode }}
+  FULL_LTO_INLINE: ${{ inputs.full_lto_inline }}
+  WITH_TUNING: ${{ inputs.tuning }}
+  TUNING_SKIP: ${{ inputs.tuning_skip }}
+  WITH_MEMORY_TUNING: ${{ inputs.memory_tuning }}
+  WITH_SCHED_SLICE: ${{ inputs.sched_slice }}
+  WITH_WQ_POWER_EFFICIENT: ${{ inputs.wq_power_efficient }}
+  WITH_BBRV3: ${{ inputs.bbrv3 }}
+  WITH_NTSYNC: ${{ inputs.ntsync }}
+  WITH_HIDE_ADB: ${{ inputs.hide_adb }}
+  WITH_KSU_QUIET: ${{ inputs.ksu_quiet }}
+  WITH_UNICODE: ${{ inputs.unicode }}
+
+jobs:
+  manager:
+    name: KernelSU manager APK
+    if: inputs.stage != 'dry-run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      expected_size: ${{ steps.key.outputs.expected_size }}
+      expected_hash: ${{ steps.key.outputs.expected_hash }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare the signing key and read its certificate
+        id: key
+        env:
+          SECRET_KS: ${{ secrets.KSU_KEYSTORE_B64 }}
+          SECRET_KSP: ${{ secrets.KSU_KEYSTORE_PASSWORD }}
+          SECRET_ALIAS: ${{ secrets.KSU_KEY_ALIAS }}
+          SECRET_KP: ${{ secrets.KSU_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK/key"
+          if [ -n "$SECRET_KS" ]; then
+            echo "$SECRET_KS" | base64 -d > "$WORK/key/manager.p12"
+            KSP="$SECRET_KSP"; ALIAS="$SECRET_ALIAS"; KP="$SECRET_KP"
+            echo "Using the repository signing key (secrets.KSU_KEYSTORE_B64)."
+          else
+            echo "::warning::No signing key configured (secrets.KSU_KEYSTORE_B64). A one-off key is generated for this run: the manager APK from this run only works with the kernel from this run, and the next build needs its manager reinstalled. See docs/security.md."
+            KSP="$(openssl rand -hex 24)"; KP="$KSP"; ALIAS="op15r-kernel"
+            keytool -genkeypair -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KSP" -keypass "$KP" -dname "CN=op15r-kernel manager" \
+              -storetype PKCS12 -keystore "$WORK/key/manager.p12"
+          fi
+          keytool -exportcert -alias "$ALIAS" -keystore "$WORK/key/manager.p12" -storepass "$KSP" -file "$WORK/key/cert.der"
+          SIZE_DEC=$(stat -c%s "$WORK/key/cert.der")
+          SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
+          HASH=$(sha256sum "$WORK/key/cert.der" | awk '{print $1}')
+          echo "certificate size: $SIZE_HEX ($SIZE_DEC bytes)"
+          echo "certificate hash: $HASH"
+          echo "expected_size=$SIZE_HEX" >> "$GITHUB_OUTPUT"
+          echo "expected_hash=$HASH" >> "$GITHUB_OUTPUT"
+          {
+            echo "SIGN_KS=$WORK/key/manager.p12"
+            echo "SIGN_KSP=$KSP"
+            echo "SIGN_ALIAS=$ALIAS"
+            echo "SIGN_KP=$KP"
+          } >> "$GITHUB_ENV"
+
+      - name: Check out KernelSU at the pinned commit
+        run: |
+          set -euo pipefail
+          source pins.env
+          git clone "$KSU_REPO" "$WORK/KernelSU"
+          git -C "$WORK/KernelSU" checkout --detach "$KSU_PIN"
+          # The manager's home screen shows a notice card when KernelSU is built into the kernel instead of
+          # loaded as a module. This project always builds it in, so the card is not shown.
+          for f in \
+            "$WORK/KernelSU/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMaterial.kt" \
+            "$WORK/KernelSU/manager/app/src/main/java/me/weishu/kernelsu/ui/screen/home/HomeMiuix.kt"; do
+            grep -q 'if (state.showGkiWarning)' "$f" || { echo "::error::showGkiWarning anchor missing in $f"; exit 1; }
+            sed -i 's/if (state.showGkiWarning)/if (false)/g' "$f"
+          done
+
+      - name: Build the manager with Gradle
+        working-directory: ${{ env.WORK }}/KernelSU/manager
+        run: |
+          set -euo pipefail
+          {
+            echo "KEYSTORE_FILE=$SIGN_KS"
+            echo "KEYSTORE_PASSWORD=$SIGN_KSP"
+            echo "KEY_ALIAS=$SIGN_ALIAS"
+            echo "KEY_PASSWORD=$SIGN_KP"
+          } >> gradle.properties
+          ./gradlew clean assembleRelease
+
+      - name: Add the arm64 ksud binary, repack and sign
+        working-directory: ${{ env.WORK }}/KernelSU
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* | sort -V | tail -1)
+          export PATH="$BUILD_TOOLS:$PATH"
+          source "$GITHUB_WORKSPACE/pins.env"
+          mkdir -p "$WORK/ksud" target/aarch64-linux-android/release
+          KSUD_BIN=""
+          # Preferred: the ksud that upstream CI built from exactly the pinned commit.
+          RUN_ID=$(gh api "repos/tiann/KernelSU/actions/runs?head_sha=${KSU_PIN}" \
+            --jq '.workflow_runs[] | select(.name=="Build Manager" and .conclusion=="success") | .id' | head -1 || true)
+          if [ -n "$RUN_ID" ] && gh run download "$RUN_ID" --repo tiann/KernelSU -n ksud-aarch64-linux-android -D "$WORK/ksud" 2>/dev/null; then
+            KSUD_BIN=$(find "$WORK/ksud" -type f -name ksud | head -1 || true)
+            [ -n "$KSUD_BIN" ] && echo "ksud: upstream CI run $RUN_ID (commit ${KSU_PIN:0:12})"
+          fi
+          if [ -z "$KSUD_BIN" ] || [ ! -f "$KSUD_BIN" ]; then
+            echo "::warning::The upstream CI artifact for the pinned commit is no longer available; using ksud from the latest KernelSU release instead"
+            gh release download --repo tiann/KernelSU -p 'ksud-aarch64-linux-android' -D "$WORK/ksud" --clobber
+            KSUD_BIN="$WORK/ksud/ksud-aarch64-linux-android"
+          fi
+          [ -f "$KSUD_BIN" ] || { echo "::error::no ksud binary could be fetched"; exit 1; }
+          chmod +x "$KSUD_BIN"
+          cp -f "$KSUD_BIN" target/aarch64-linux-android/release/ksud
+          python3 repack_apk.py repack \
+            -b release -t release -a arm64-v8a \
+            -K "$SIGN_KS" -A "$SIGN_ALIAS" -P "$SIGN_KSP" -S "$SIGN_KP" --strip
+          ls -lh dist/*.apk
+
+      - name: Upload the manager APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: manager-apk
+          path: work/KernelSU/dist/*.apk
+          retention-days: 30
+
+  kernel:
+    name: Kernel (${{ inputs.stage }}, lto=${{ inputs.lto }}, rust=${{ inputs.rust_mode }})
+    if: always() && (inputs.stage == 'dry-run' || needs.manager.result == 'success')
+    needs: [manager]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      KSU_CUSTOM_SIZE: ${{ needs.manager.outputs.expected_size }}
+      KSU_CUSTOM_HASH: ${{ needs.manager.outputs.expected_hash }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space and add swap
+        run: |
+          set -x
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift || true
+          sudo docker image prune -af || true
+          df -h /
+          # Full LTO linking peaks above the 16 GB of RAM on GitHub runners
+          sudo swapoff -a || true
+          sudo fallocate -l 24G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+          free -h
+
+      - name: Install host tools
+        run: |
+          for i in 1 2 3 4; do
+            sudo apt-get update -qq && sudo apt-get install -y -qq \
+              git-core gnupg flex bison build-essential zip curl \
+              libc6-dev libncurses-dev libssl-dev libelf-dev dwarves rsync \
+              python3 perl dos2unix apksigner aapt && break
+            sleep 15
+          done
+          mkdir -p "$HOME/bin"
+          curl -fsSL --retry 5 https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          git config --global user.name ci && git config --global user.email ci@localhost
+          git config --global --add safe.directory '*'
+
+      - name: Resolve the build variant
+        run: |
+          set -euo pipefail
+          source pins.env
+          source scripts/lib.sh
+          PIN="$(ksu_pin)"
+          VARIANT="lto-${LTO}"
+          if [ "$LTO" != none ]; then VARIANT="${VARIANT}-rust-${RUST_MODE}"; fi
+          if [ "$LTO" = full ]; then VARIANT="${VARIANT}-inline-${FULL_LTO_INLINE}"; fi
+          if [ "$WITH_SCHED_SLICE" = true ]; then VARIANT="${VARIANT}-slice"; fi
+          VARIANT="${VARIANT}-ksu-${PIN:0:8}"
+          echo "KSU_SHORT=${PIN:0:8}" >> "$GITHUB_ENV"
+          echo "VARIANT=$VARIANT" >> "$GITHUB_ENV"
+          echo "variant: $VARIANT"
+
+      - name: Sync the Google kernel source (pinned to the stock commit in pins.env)
+        run: bash scripts/sync-source.sh
+
+      - name: Download the manager APK
+        if: inputs.stage != 'dry-run'
+        uses: actions/download-artifact@v4
+        with:
+          name: manager-apk
+          path: work/manager
+
+      - name: Inspect the manager APK
+        if: inputs.stage != 'dry-run'
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          APK=$(find "$WORK/manager" -name '*.apk' | head -1)
+          [ -f "$APK" ] || { echo "::error::manager APK not found"; exit 1; }
+          BADGING=$(aapt dump badging "$APK" | head -1)
+          MCODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          MNAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          echo "manager APK  : $(basename "$APK")"
+          echo "versionCode  : $MCODE"
+          echo "versionName  : $MNAME"
+          echo "sha256       : $(sha256sum "$APK" | cut -d' ' -f1)"
+          {
+            echo "MANAGER_APK=$APK"
+            echo "MANAGER_VERSION_CODE=$MCODE"
+            echo "MANAGER_VERSION_NAME=$MNAME"
+          } >> "$GITHUB_ENV"
+
+      - name: Integrate (KernelSU, SUSFS, NoMount, Baseband Guard, BBRv3, Rust and LTO handling, tuning)
+        run: |
+          set -euo pipefail
+          bash scripts/integrate.sh
+          echo "KSU_KERNEL_VERSION=$(cat "$WORK/ksu-version.txt")" >> "$GITHUB_ENV"
+
+      - name: Check that the manager certificate is the one the kernel trusts
+        if: inputs.stage != 'dry-run'
+        run: |
+          set -euo pipefail
+          CERT=$(apksigner verify --print-certs "$MANAGER_APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          WANT=$(sed -n 's/^KSU_EXPECTED_HASH[[:space:]]*?=[[:space:]]*//p' "$KROOT/KernelSU/kernel/Kbuild" | head -1)
+          echo "manager      : $(basename "$MANAGER_APK")"
+          echo "apk cert     : $CERT"
+          echo "kernel cert  : $WANT"
+          [ -n "$CERT" ] && [ "$CERT" = "$WANT" ] || { echo "::error::the manager APK certificate does not match the kernel"; exit 1; }
+          cp "$MANAGER_APK" "$OUT/"
+
+      - name: Configure (defconfig, vendor module compatibility, stock release string)
+        run: bash scripts/configure.sh
+
+      - name: Collect the integration report
+        if: always()
+        run: |
+          mkdir -p "$OUT"
+          git -C "$KROOT/common" diff --stat HEAD~1 HEAD > "$OUT/changed-files.txt" 2>/dev/null || true
+          find "$KROOT/common" \( -name '*.rej' -o -name '*.orig' \) -not -path '*/.git/*' > "$OUT/rejects.txt" || true
+
+      - name: Upload the integration report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-report-${{ env.VARIANT }}
+          path: out/
+          if-no-files-found: ignore
+
+      - name: Verify the configuration (every required option, before the long compile)
+        working-directory: ${{ env.KROOT }}
+        run: |
+          set -o pipefail
+          tools/bazel query '//common:all' 2>/dev/null | grep -E ':kernel_aarch64_config$' || { echo "::error::no kernel_aarch64_config target"; exit 1; }
+          tools/bazel build --config=fast --lto="$LTO" --disk_cache="$HOME/.cache/bazel" //common:kernel_aarch64_config 2>&1 | tail -30
+          CONFIG_ONLY=1 bash "$GITHUB_WORKSPACE/scripts/verify.sh" 2>&1 | tee "$OUT/config-check.log"
+
+      - name: Build the kernel (Kleaf / Bazel)
+        if: inputs.stage != 'dry-run'
+        working-directory: ${{ env.KROOT }}
+        run: |
+          set -o pipefail
+          tools/bazel build --config=fast --lto="$LTO" --disk_cache="$HOME/.cache/bazel" //common:kernel_aarch64/Image 2>&1 | tee "$WORK/bazel.log"
+          mkdir -p "$WORK/raw"
+          cp bazel-bin/common/kernel_aarch64/Image "$WORK/raw/Image"
+          ls -la bazel-bin/common/kernel_aarch64/ | sed -n '1,60p'   # sed reads everything: no SIGPIPE under pipefail
+
+      - name: Size report (informational, never fails the build)
+        if: always() && inputs.stage != 'dry-run'
+        working-directory: ${{ env.KROOT }}
+        run: |
+          set +e
+          mkdir -p "$OUT"
+          NM=$(ls -d prebuilts/clang/host/linux-x86/clang-*/bin/llvm-nm 2>/dev/null | sort | tail -n 1)
+          V=$(find -L bazel-bin/common/kernel_aarch64 -maxdepth 1 -name vmlinux 2>/dev/null | sort | tail -n 1)
+          if [ -x "$NM" ] && [ -n "$V" ]; then
+            "$(dirname "$NM")/llvm-readelf" -S -W "$V" > "$WORK/sections.txt"
+            "$NM" -S --defined-only "$V" > "$WORK/nm.txt"
+            python3 -I "$GITHUB_WORKSPACE/scripts/size-report.py" "$WORK/sections.txt" "$WORK/nm.txt" 2>&1 | tee "$OUT/size-report.txt"
+          else
+            echo "no llvm-nm or no vmlinux, size report skipped"
+          fi
+          exit 0
+
+      - name: Image size gate (bootloader limit)
+        if: inputs.stage != 'dry-run'
+        env:
+          MAX_IMAGE_MIB: ${{ inputs.max_image_mib }}
+        run: |
+          python3 - "$WORK/raw/Image" <<'PY'
+          import os, struct, sys
+          d = open(sys.argv[1], 'rb').read(64)
+          assert d[56:60] == b'ARM\x64', 'not an arm64 Image'
+          size = struct.unpack('<Q', d[16:24])[0] / 2**20
+          lim = float(os.environ['MAX_IMAGE_MIB'])
+          print(f"Image: file {os.path.getsize(sys.argv[1])/2**20:.2f} MiB, image_size {size:.2f} MiB, limit {lim} MiB")
+          if size > lim:
+              print(f"::error::Image image_size {size:.2f} MiB > {lim} MiB (bootloader safety gate failed)")
+              sys.exit(1)
+          PY
+
+      - name: Verify the built kernel
+        if: inputs.stage != 'dry-run'
+        run: bash scripts/verify.sh 2>&1 | tee "$OUT/verify.log"
+
+      - name: Package AnyKernel3 (aarch64 tools only)
+        if: inputs.stage != 'dry-run'
+        run: |
+          set -euo pipefail
+          source pins.env
+          source scripts/lib.sh
+          clone_at "$ANYKERNEL_REPO" "$WORK/AnyKernel3" "$ANYKERNEL_PIN"
+          rm -rf "$WORK/AnyKernel3/.git" "$WORK/AnyKernel3/.github" "$WORK/AnyKernel3/README.md" \
+                 "$WORK/AnyKernel3/ramdisk" "$WORK/AnyKernel3/patch" "$WORK/AnyKernel3/modules"
+          sed -e "s/@VARIANT@/${VARIANT}/g" -e "s/@KSUVER@/${KSU_KERNEL_VERSION}/g" anykernel/anykernel.sh > "$WORK/AnyKernel3/anykernel.sh"
+          ! grep -q '@[A-Z]*@' "$WORK/AnyKernel3/anykernel.sh" || { echo "::error::unreplaced placeholder in anykernel.sh"; exit 1; }
+          cp "$KROOT/bazel-bin/common/kernel_aarch64/Image" "$WORK/AnyKernel3/Image"
+          mkdir -p "$WORK/AnyKernel3/ramdisk" "$WORK/AnyKernel3/patch"
+          # The OnePlus 15R is 64-bit only: every ELF tool inside AnyKernel3 must be aarch64
+          for f in "$WORK/AnyKernel3"/tools/*; do
+            [ "$(head -c4 "$f" | od -An -tx1 | tr -d ' ')" = 7f454c46 ] || continue
+            [ "$(od -An -j4 -N1 -tu1 "$f" | tr -d ' ')" = 2 ] && [ "$(od -An -j18 -N2 -tu2 "$f" | tr -d ' ')" = 183 ] \
+              || { echo "::error::$(basename "$f") in AnyKernel3 is not aarch64"; exit 1; }
+          done
+          NAME="op15r-kernel-6.12.69-${VARIANT}-$(date -u +%Y%m%d)"
+          echo "ZIPNAME=$NAME" >> "$GITHUB_ENV"
+          (cd "$WORK/AnyKernel3" && zip -r9q "$OUT/$NAME-AnyKernel3.zip" . -x '.git*')
+          cp "$KROOT/bazel-bin/common/kernel_aarch64/Image" "$OUT/Image"
+          cp scripts/verify-device.sh "$OUT/"
+          (cd "$OUT" && sha256sum Image "$NAME-AnyKernel3.zip" "$(basename "$MANAGER_APK")" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Upload the kernel bundle
+        if: inputs.stage != 'dry-run'
+        uses: actions/upload-artifact@v4
+        with:
+          name: op15r-kernel-6.12.69-${{ env.VARIANT }}
+          path: out/
+          retention-days: 30
+
+      - name: Upload the Bazel log
+        if: always() && inputs.stage != 'dry-run'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bazel-log-${{ env.VARIANT }}
+          path: work/bazel.log
+          if-no-files-found: ignore
+
+      - name: Publish a GitHub pre-release
+        if: inputs.stage == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source pins.env
+          (cd "$OUT" && sha256sum * > SHA256SUMS.txt)
+          TAG="v6.12.69-${VARIANT}-$(date -u +%Y%m%d-%H%M)"
+          {
+            echo "## op15r-kernel for OnePlus 15R (CPH2767), \`${VARIANT}\`"
+            echo
+            echo "Built and verified in CI for firmware \`CPH2767_17.0.1.200\`. **Back up your current \`boot\` image before flashing**, and read [docs/flashing.md](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/flashing.md) first."
+            echo
+            echo "- **Kernel base:** Google GKI \`$COMMON_TAG\` (\`${COMMON_COMMIT_PREFIX}\`, Linux 6.12.69), stock AutoFDO profile"
+            echo "- **LTO:** \`$LTO\` (Rust mode \`$RUST_MODE\`; the full-LTO inline threshold \`${FULL_LTO_INLINE}\` applies to lto=full only)"
+            echo "- **Root:** KernelSU @ \`${KSU_SHORT}\` (version \`${KSU_KERNEL_VERSION}\`), shipped with \`$(basename "$MANAGER_APK")\`"
+            echo "- **Components:** SUSFS, NoMount \`v2.3.1\`, Baseband Guard, NTSync (\`$WITH_NTSYNC\`), BBRv3 default (\`$WITH_BBRV3\`), fq_codel default qdisc"
+            echo "- **Tuning:** base set (\`$WITH_TUNING\`, left out: \`${TUNING_SKIP:-none}\`), memory defaults (\`$WITH_MEMORY_TUNING\`), scheduler slice (\`$WITH_SCHED_SLICE\`), power-efficient workqueues (\`$WITH_WQ_POWER_EFFICIENT\`)"
+            echo
+            echo "| Component | Pinned commit |"
+            echo "|---|---|"
+            echo "| KernelSU | \`${KSU_SHORT}\` |"
+            echo "| SUSFS (\`gki-android16-6.12\`) | \`${SUSFS_PIN:0:8}\` |"
+            echo "| NoMount (\`v2.3.1\`) | \`${NOMOUNT_PIN:0:8}\` |"
+            echo "| Baseband Guard | \`${BBG_PIN:0:8}\` |"
+            echo "| WildKernels patches | \`${WILD_PATCHES_PIN:0:8}\` |"
+            echo "| WildKernels GKI scripts | \`${WILD_GKI_PIN:0:8}\` |"
+            echo
+            echo "### Verification summary"
+            echo '```'
+            tail -70 "$OUT/verify.log"
+            echo '```'
+          } > "$WORK/notes.md"
+          gh release create "$TAG" --target "${{ github.sha }}" --prerelease \
+            --title "op15r-kernel 6.12.69 ($TAG)" \
+            --notes-file "$WORK/notes.md" \
+            "$OUT/$ZIPNAME-AnyKernel3.zip" "$OUT/Image" "$OUT/final.config" \
+            "$OUT"/*.apk "$OUT/verify-device.sh" "$OUT/SHA256SUMS.txt"

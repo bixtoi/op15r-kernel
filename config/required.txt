@@ -1,0 +1,79 @@
+# One line per kernel option: KEY=y | KEY=n | KEY=<value>.
+# scripts/configure.sh writes these into gki_defconfig. scripts/verify.sh asserts every line against the
+# final resolved .config, so Kconfig cannot drop an option silently because of an unmet dependency.
+# Options that depend on a workflow input (NTSync, Rust, power-efficient workqueues) are appended by
+# required_config() in scripts/lib.sh.
+
+# ---- KernelSU (built in) -------------------------------------------------------------------------------
+CONFIG_KSU=y
+CONFIG_KSU_DEBUG=n
+
+# ---- SUSFS (logging off) -------------------------------------------------------------------------------
+CONFIG_KSU_SUSFS=y
+CONFIG_KSU_SUSFS_SUS_PATH=y
+CONFIG_KSU_SUSFS_SUS_MOUNT=y
+CONFIG_KSU_SUSFS_SUS_KSTAT=y
+CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+CONFIG_KSU_SUSFS_ENABLE_LOG=n
+CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+CONFIG_KSU_SUSFS_SUS_MAP=y
+
+# ---- Systemless mounts and partition protection --------------------------------------------------------
+CONFIG_NOMOUNT=y
+CONFIG_BBG=y
+CONFIG_BPF_LSM=y
+
+# ---- Memory: MGLRU as in stock. The stock OnePlus zram module and its settings are not touched ---------
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+
+# ---- OverlayFS, tmpfs xattr and POSIX ACL (module mounts), kallsyms ------------------------------------
+CONFIG_OVERLAY_FS=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_KALLSYMS=y
+CONFIG_KALLSYMS_ALL=y
+
+# ---- Networking: BBR and CUBIC selectable, fq_codel as default qdisc, WireGuard as in stock ------------
+# The BBRv3 default is set by configure.sh when the BBRv3 patch is applied, and checked by verify.sh.
+CONFIG_TCP_CONG_ADVANCED=y
+CONFIG_TCP_CONG_BBR=y
+CONFIG_TCP_CONG_CUBIC=y
+CONFIG_NET_SCH_FQ=y
+CONFIG_NET_SCH_FQ_CODEL=y
+CONFIG_NET_SCH_DEFAULT=y
+CONFIG_DEFAULT_FQ_CODEL=y
+CONFIG_DEFAULT_NET_SCH="fq_codel"
+CONFIG_WIREGUARD=y
+
+# ---- Stock performance and hardening baseline (asserted so that no patch or LTO fragment degrades it) --
+CONFIG_PREEMPT=y
+CONFIG_HZ=250
+CONFIG_SCHED_CLASS_EXT=y
+CONFIG_UCLAMP_TASK=y
+CONFIG_AUTOFDO_CLANG=y
+CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
+CONFIG_CFI_CLANG=y
+CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y
+CONFIG_CFI_PERMISSIVE=n
+CONFIG_SHADOW_CALL_STACK=y
+CONFIG_ARM64_PTR_AUTH_KERNEL=y
+CONFIG_ARM64_MTE=y
+
+# ---- BTF, eBPF and FUSE-BPF (asserted so that no patch turns them off) ---------------------------------
+CONFIG_DEBUG_INFO_BTF=y
+CONFIG_BPF_SYSCALL=y
+CONFIG_BPF_JIT=y
+CONFIG_FUSE_BPF=y
+
+# ---- OnePlus 15R module and boot requirements ----------------------------------------------------------
+# Off so that the stock system_dlkm modules (rfkill -> cfg80211 -> Wi-Fi and Bluetooth) load
+CONFIG_MODULE_SIG_PROTECT=n
+CONFIG_MODVERSIONS=y
+# The phone runs the built-in C binder (binder.impl is unset on the kernel command line)
+CONFIG_ANDROID_BINDER_IPC=y
+CONFIG_ANDROID_BINDERFS=y
+# /dev/ashmem: the Rust driver when Rust is kept, the C driver otherwise (OnePlus keeps sys.use_memfd=false)
+CONFIG_ASHMEM=y

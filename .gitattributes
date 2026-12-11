@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.awk text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.env text eol=lf
+*.inc text eol=lf
+scripts/ashmem-c/ashmem.c -text
+scripts/ashmem-c/ashmem.h -text
