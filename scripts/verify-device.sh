@@ -51,5 +51,18 @@ echo "BTF: $(ls -la /sys/kernel/btf/vmlinux 2>&1)"
 ls -la /dev/ashmem* /dev/ntsync 2>&1
 lsmod | grep -E '^(rust_binder|zram) ' || true
 
-echo "=== ERRORS IN DMESG ==="
-dmesg | grep -iE 'Oops|BUG:|WARNING:|CFI failure|Kernel panic|disagrees about version|Unknown symbol|failed to load|BTF.*(fail|invalid|error)|ashmem.*err' | tail -n 25 || true
+echo "=== SCHEDULER AND BTF ==="
+echo "sched_ext: state=$(cat /sys/kernel/sched_ext/state 2>/dev/null) enable_seq=$(cat /sys/kernel/sched_ext/enable_seq 2>/dev/null) (enable_seq counts how often a BPF scheduler was enabled since boot)"
+echo "BTF objects in /sys/kernel/btf: $(ls /sys/kernel/btf 2>/dev/null | wc -l) (vmlinux plus the modules whose BTF matched this kernel)"
+echo "kfunc registrations refused for missing module BTF: $(dmesg | grep -c 'missing module BTF, cannot register kfunc')"
+
+echo "=== KERNEL LOG ==="
+# The kernel log is a ring buffer: run this within a minute or two of boot to see boot-time messages.
+echo "log window: $(dmesg | head -n 1 | cut -c1-15) .. $(dmesg | tail -n 1 | cut -c1-15)"
+echo "modules loaded despite a symbol CRC mismatch (expected, see docs/design.md): $(dmesg | grep 'disagrees about version' | sed -E 's/^\[[ 0-9.]+\] //' | cut -d: -f1 | sort -u | wc -l)"
+echo "modules refused for a protected symbol (six are expected): $(dmesg | grep 'Protected symbol' | sed -E 's/^\[[ 0-9.]+\] //' | cut -d: -f1 | sort -u | tr '\n' ' ')"
+echo "kernel modules not from the firmware: $(lsmod | grep -E '^(KernelPatchModule|kpm)' | cut -d' ' -f1 | tr '\n' ' ')"
+echo "--- serious messages (case-sensitive; an empty list is the expected result) ---"
+dmesg | grep -E 'Internal error: Oops|Unable to handle kernel|Kernel panic|CFI failure|Unknown symbol|(^|[^A-Za-z_])BUG: |BTF.*(invalid|failed to validate)|ashmem.*(error|fail)' | tail -n 20 || true
+echo "--- WARNING traces, by location ---"
+dmesg | grep -E 'WARNING: CPU' | sed -E 's/^\[[ 0-9.]+\] WARNING: CPU: [0-9]+ PID: [0-9]+ at //' | sort | uniq -c | sort -rn | head -n 10 || true

@@ -51,6 +51,12 @@ Before flashing:
   the backup restored, disable modules, and try again.
 - **Root grants.** Expect to grant root to your apps again in the KernelSU manager. We have not tested
   whether grants carry over.
+- **The old daemon runs once more.** Until the KernelSU manager from the artifact has been installed and
+  opened, the previous solution's daemon is still in `/data/adb` and runs at the first boot. On the test
+  phone it loaded its own kernel module (a kernel patch module loader) during that boot. Install the new
+  manager, let it replace the daemon, and reboot once more. Then check that no such module is listed:
+  `verify-device.sh` prints "kernel modules not from the firmware". Remove what the old solution left in
+  `/data/adb` if you do not want it.
 
 ## 3. Flash
 
