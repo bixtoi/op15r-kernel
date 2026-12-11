@@ -31,10 +31,11 @@ What is new here, and therefore unvalidated, is KernelSU as the root solution an
 | Vendor modules (about 680) | Stock | Stock, unchanged |
 | Link-time optimisation | None | ThinLTO (full LTO and none are selectable) |
 | Root | None | KernelSU, built in, with a manager built from the same commit |
-| Root concealment | None | SUSFS, NoMount, filtered `/proc/config.gz`, adbd and JDWP sockets hidden from apps |
+| Root concealment | None | SUSFS, NoMount, `/proc/config.gz` reports a stock configuration, adbd and JDWP sockets hidden from apps |
 | Partition protection | None | Baseband Guard LSM |
 | TCP | CUBIC by default, BBRv1 available | BBRv3 by default, `fq_codel` default qdisc |
 | Image-level defaults | Stock | A base tuning set and power-efficient workqueues, each switchable |
+| USB data-port charging | 500 mA | 900 mA requested (switchable) |
 
 ## What this kernel does not change
 

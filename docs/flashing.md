@@ -102,3 +102,7 @@ this kernel on the new firmware: re-pin and rebuild first, as described in
 - With `hide_adb` on, Android Studio cannot attach a debugger to apps on the phone. `adb shell`, file
   transfer and `logcat` work.
 - With `ksu_quiet` on, KernelSU writes nothing to the kernel log.
+- `/proc/config.gz` reports a stock configuration, not this build's. The real one is `final.config` in the
+  artifact.
+- With `sdp_900ma` on, the phone asks a USB data port for 900 mA. Use a port that can supply it (USB 3.0 or
+  better).

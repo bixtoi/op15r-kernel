@@ -14,6 +14,8 @@
 #   KSU_CUSTOM_SIZE / KSU_CUSTOM_HASH   size and SHA-256 of the manager signing certificate the kernel trusts
 #   WITH_KSU_QUIET     true | false   KernelSU prints nothing to the kernel log
 #   WITH_HIDE_ADB      true | false   /dev/socket/adbd and @jdwp-control are not visible to app UIDs
+#   WITH_SDP_900MA     true | false   900 mA instead of 500 mA on USB data ports
+#   STOCK_CONFIG       path of the stock configuration to embed for /proc/config.gz
 #   WITH_NTSYNC / WITH_BBRV3 / WITH_UNICODE   true | false
 #   WITH_TUNING        true | false   base tuning set
 #   TUNING_SKIP        base tuning patches to leave out, space-separated
@@ -210,8 +212,18 @@ done
 # --------------------------------------------------------------------------------------------------------
 say "4/14 ADB / JDWP socket visibility for app UIDs (needs the SUSFS helpers just installed)"
 # Compiled in and always active for UIDs >= 10000: no module, no boot script, no runtime switch.
+# Preferred: the WildKernels patch, as their OnePlus builds apply it. It was written against their tree, so
+# it is tested first; scripts/apply-hide-adb-jdwp.py makes the same change by anchors if it does not apply.
 if [ "${WITH_HIDE_ADB:-true}" = true ]; then
-  python3 "$HERE/scripts/apply-hide-adb-jdwp.py" "$PWD"
+  ADB_PATCH="$WP/hide_adb_jdwp_sockets.patch"
+  [ -f "$ADB_PATCH" ] || die "missing $ADB_PATCH"
+  if patch -p1 --dry-run --batch -F3 < "$ADB_PATCH" >/dev/null 2>&1; then
+    apply_patch "$ADB_PATCH" -F3
+    echo "hide_adb_jdwp: applied WildKernels hide_adb_jdwp_sockets.patch"
+  else
+    echo "::warning::WildKernels hide_adb_jdwp_sockets.patch does not apply to this tree; using scripts/apply-hide-adb-jdwp.py instead"
+    python3 "$HERE/scripts/apply-hide-adb-jdwp.py" "$PWD"
+  fi
   grep -q 'susfs_is_hidden_adb_jdwp_addr' net/unix/af_unix.c || die "ADB/JDWP hiding not present in af_unix.c"
 else
   echo "skipped (WITH_HIDE_ADB=false)"
@@ -288,23 +300,24 @@ else
 fi
 
 # --------------------------------------------------------------------------------------------------------
-say "9/14 /proc/config.gz filter"
-# A stock GKI config has no CONFIG_KSU* / CONFIG_KPM / CONFIG_NOMOUNT / CONFIG_BBG lines at all, so a
-# "# CONFIG_KSU is not set" line reveals a patched tree as clearly as "=y". The embedded config is therefore
-# filtered: every such line and its menu header is deleted, and baseband_guard is cut out of CONFIG_LSM.
-cp "$HERE/scripts/config_stealth.awk" kernel/config_stealth.awk
-python3 - kernel/Makefile <<'PY'
-import sys
-p = sys.argv[1]; s = open(p, encoding="utf-8").read()
-old = "$(obj)/config_data: $(KCONFIG_CONFIG) FORCE\n\t$(call filechk,cat)\n"
-new = ("filechk_config_stealth = $(AWK) -f $(srctree)/kernel/config_stealth.awk $<\n\n"
-       "$(obj)/config_data: $(KCONFIG_CONFIG) $(srctree)/kernel/config_stealth.awk FORCE\n"
-       "\t$(call filechk,config_stealth)\n")
-if s.count(old) != 1:
-    sys.exit("kernel/Makefile: config_data rule anchor moved")
-open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-print("kernel/Makefile: /proc/config.gz is generated through config_stealth.awk")
-PY
+say "9/14 /proc/config.gz reports the stock configuration"
+# The configuration embedded in the image (and served as /proc/config.gz) is a stock configuration instead of
+# this build's own, in the way the WildKernels GKI builds do it. Source, in order: a committed
+# config/stock_defconfig, else the configuration the workflow resolved from the unmodified tree at the
+# pinned commit ($STOCK_CONFIG). The build's real configuration is shipped as final.config in the artifact.
+STOCK_SRC="$HERE/config/stock_defconfig"
+[ -f "$STOCK_SRC" ] || STOCK_SRC="${STOCK_CONFIG:-$WORK/stock.config}"
+[ -s "$STOCK_SRC" ] || die "no stock configuration to embed ($STOCK_SRC)"
+head -n 5 "$STOCK_SRC" | grep -q "Kernel Configuration" || die "$STOCK_SRC does not look like a kernel configuration"
+if grep -qE 'CONFIG_KSU|CONFIG_KPM|NOMOUNT|CONFIG_BBG|SUSFS' "$STOCK_SRC"; then
+  die "$STOCK_SRC is not a stock configuration (it contains root-related options)"
+fi
+cp "$STOCK_SRC" arch/arm64/configs/stock_defconfig
+cp "$STOCK_SRC" "$WORK/stock.embedded.config"
+grep -qF '$(obj)/config_data: $(KCONFIG_CONFIG) FORCE' kernel/Makefile || die "kernel/Makefile: config_data rule anchor moved"
+sed -i 's|$(obj)/config_data: $(KCONFIG_CONFIG) FORCE|$(obj)/config_data: arch/arm64/configs/stock_defconfig FORCE|' kernel/Makefile
+grep -qF 'config_data: arch/arm64/configs/stock_defconfig FORCE' kernel/Makefile || die "kernel/Makefile: config_data rule was not switched"
+echo "embedded configuration: $(wc -l < "$STOCK_SRC") lines from $STOCK_SRC"
 
 # --------------------------------------------------------------------------------------------------------
 say "10/14 BBRv3 (android16-6.12)"
@@ -328,7 +341,7 @@ say "11/14 Full-LTO link-time inline budget"
 if [ "$LTO" = full ]; then
   INLINE="${FULL_LTO_INLINE:-0}"
   if [ "$INLINE" = default ]; then
-    echo "full LTO: LLVM default link-time inline threshold (largest Image; the size gate decides if it fits)"
+    echo "full LTO: LLVM default link-time inline threshold (largest Image; check the reported size before flashing)"
   else
     [[ "$INLINE" =~ ^[0-9]+$ ]] || die "FULL_LTO_INLINE must be a number or 'default', got '$INLINE'"
     grep -q '^KBUILD_LDFLAGS += -mllvm -import-instr-limit=5$' Makefile || die "Makefile: import-instr-limit line not found"
@@ -466,6 +479,18 @@ else
     applied=$((applied + 1))
   done
   echo "tuning: $applied patch(es) applied, left out: ${TUNING_SKIP:-none}"
+fi
+
+# --------------------------------------------------------------------------------------------------------
+say "13b/14 USB data-port charging at 900 mA (WildKernels oplus_sdp_900ma)"
+# Adds a small built-in driver that edits the live device tree at early boot, so that the stock OnePlus
+# charger module requests 900 mA instead of 500 mA on a standard USB data port. The charger module itself
+# is not touched. Boot with oplus_sdp_900ma=0 to leave the device tree alone.
+if [ "${WITH_SDP_900MA:-true}" = true ]; then
+  apply_patch "$WORK/wild-patches/oneplus/0001-misc-oplus-sdp-900ma.patch" -F3
+  need_symbol OPLUS_SDP_900MA
+else
+  echo "skipped (WITH_SDP_900MA=false)"
 fi
 
 # --------------------------------------------------------------------------------------------------------

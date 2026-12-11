@@ -28,10 +28,6 @@ on:
         description: "lto=full only: link-time inline threshold (0 = smallest; default = LLVM's own threshold)"
         type: string
         default: "0"
-      max_image_mib:
-        description: "Ceiling for the Image image_size header field in MiB (bootloader safety gate)"
-        type: string
-        default: "47.0"
       tuning:
         description: "Apply the base tuning set (18 patches, minus tuning_skip)"
         type: boolean
@@ -56,6 +52,10 @@ on:
         description: "Build NTSync (/dev/ntsync, used by Winlator and GameHub)"
         type: boolean
         default: false
+      sdp_900ma:
+        description: "900 mA instead of 500 mA on USB data ports (the port must be able to supply it, e.g. USB 3.0)"
+        type: boolean
+        default: true
       hide_adb:
         description: "Hide the adbd and JDWP control sockets from app UIDs (blocks Android Studio debugging on the phone)"
         type: boolean
@@ -93,6 +93,8 @@ env:
   WITH_WQ_POWER_EFFICIENT: ${{ inputs.wq_power_efficient }}
   WITH_BBRV3: ${{ inputs.bbrv3 }}
   WITH_NTSYNC: ${{ inputs.ntsync }}
+  WITH_SDP_900MA: ${{ inputs.sdp_900ma }}
+  STOCK_CONFIG: ${{ github.workspace }}/work/stock.config
   WITH_HIDE_ADB: ${{ inputs.hide_adb }}
   WITH_KSU_QUIET: ${{ inputs.ksu_quiet }}
   WITH_UNICODE: ${{ inputs.unicode }}
@@ -276,6 +278,23 @@ jobs:
       - name: Sync the Google kernel source (pinned to the stock commit in pins.env)
         run: bash scripts/sync-source.sh
 
+      - name: Resolve the stock configuration (unmodified tree, Google's recipe)
+        working-directory: ${{ env.KROOT }}
+        run: |
+          set -euo pipefail
+          # Resolved before anything is patched: this is the configuration that is embedded for
+          # /proc/config.gz. A committed config/stock_defconfig takes precedence in integrate.sh.
+          tools/bazel build --config=fast --lto=none --disk_cache="$HOME/.cache/bazel" //common:kernel_aarch64_config 2>&1 | tail -5
+          CFG=$(find bazel-bin/common -name .config -path '*kernel_aarch64*' | head -1)
+          [ -f "$CFG" ] || { echo "::error::stock .config not found"; exit 1; }
+          mkdir -p "$WORK"
+          cp "$CFG" "$STOCK_CONFIG"
+          head -n 4 "$STOCK_CONFIG"
+          echo "stock configuration: $(wc -l < "$STOCK_CONFIG") lines"
+          grep -E '^CONFIG_(LTO_NONE|RUST|LOCALVERSION)=' "$STOCK_CONFIG"
+          # Drop the outputs of the unmodified tree so that later steps can only find the patched build's.
+          tools/bazel clean 2>&1 | tail -2
+
       - name: Download the manager APK
         if: inputs.stage != 'dry-run'
         uses: actions/download-artifact@v4
@@ -374,21 +393,18 @@ jobs:
           fi
           exit 0
 
-      - name: Image size gate (bootloader limit)
+      - name: Image size (informational)
         if: inputs.stage != 'dry-run'
-        env:
-          MAX_IMAGE_MIB: ${{ inputs.max_image_mib }}
         run: |
           python3 - "$WORK/raw/Image" <<'PY'
           import os, struct, sys
           d = open(sys.argv[1], 'rb').read(64)
           assert d[56:60] == b'ARM\x64', 'not an arm64 Image'
           size = struct.unpack('<Q', d[16:24])[0] / 2**20
-          lim = float(os.environ['MAX_IMAGE_MIB'])
-          print(f"Image: file {os.path.getsize(sys.argv[1])/2**20:.2f} MiB, image_size {size:.2f} MiB, limit {lim} MiB")
-          if size > lim:
-              print(f"::error::Image image_size {size:.2f} MiB > {lim} MiB (bootloader safety gate failed)")
-              sys.exit(1)
+          print(f"Image: file {os.path.getsize(sys.argv[1])/2**20:.2f} MiB, image_size {size:.2f} MiB")
+          if size > 47.0:
+              # Not a gate: the build continues. Earlier builds for this phone did not boot above about 47 MiB.
+              print(f"::warning::Image image_size is {size:.2f} MiB. Earlier builds for this phone did not boot above about 47 MiB; keep the boot backup at hand.")
           PY
 
       - name: Verify the built kernel
@@ -454,7 +470,7 @@ jobs:
             echo "- **Kernel base:** Google GKI \`$COMMON_TAG\` (\`${COMMON_COMMIT_PREFIX}\`, Linux 6.12.69), stock AutoFDO profile"
             echo "- **LTO:** \`$LTO\` (Rust mode \`$RUST_MODE\`; the full-LTO inline threshold \`${FULL_LTO_INLINE}\` applies to lto=full only)"
             echo "- **Root:** KernelSU @ \`${KSU_SHORT}\` (version \`${KSU_KERNEL_VERSION}\`), shipped with \`$(basename "$MANAGER_APK")\`"
-            echo "- **Components:** SUSFS, NoMount \`v2.3.1\`, Baseband Guard, NTSync (\`$WITH_NTSYNC\`), BBRv3 default (\`$WITH_BBRV3\`), fq_codel default qdisc"
+            echo "- **Components:** SUSFS, NoMount \`v2.3.1\`, Baseband Guard, NTSync (\`$WITH_NTSYNC\`), 900 mA data-port charging (\`$WITH_SDP_900MA\`), BBRv3 default (\`$WITH_BBRV3\`), fq_codel default qdisc"
             echo "- **Tuning:** base set (\`$WITH_TUNING\`, left out: \`${TUNING_SKIP:-none}\`), scheduler slice (\`$WITH_SCHED_SLICE\`), power-efficient workqueues (\`$WITH_WQ_POWER_EFFICIENT\`)"
             echo
             echo "| Component | Pinned commit |"

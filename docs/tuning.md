@@ -87,6 +87,7 @@ to leave out. No frame-rate or battery effect has been measured for any of them.
 | `wq_power_efficient` (on) | `CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y`: work queued on power-efficient workqueues may run on a CPU that is already awake | Changes a value the firmware leaves at `N`. Effect on battery not measured. |
 | `bbrv3` (on) | BBRv3 as default congestion control, `fq_codel` as default qdisc | In effect on the device. BBR governs TCP sent from the phone; real-time game traffic is UDP and is not affected by it. |
 | `sched_slice` (off) | EEVDF base slice 2.8 ms to 2.0 ms on eight cores | Takes effect (see observations). Not yet run on the device. Evaluate it as a separate build. |
+| `sdp_900ma` (on) | 900 mA instead of 500 mA on a standard USB data port | The phone's device tree has the property the driver edits (`oplus_spec,input-power-mw`, SDP entry 2500 mW). Charging current not yet measured on the device. |
 
 ## Evaluated and not included
 

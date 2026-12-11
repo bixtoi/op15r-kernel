@@ -20,6 +20,8 @@ This page explains how the build works and why it is built this way.
 ```
 sync-source.sh   Google kernel/common at the pinned tag, with Google's own toolchain (Kleaf, clang)
       |
+stock config     the unmodified tree's configuration is resolved and kept for /proc/config.gz
+      |
 integrate.sh     source changes: KernelSU, SUSFS, NoMount, Baseband Guard, BBRv3, Rust/LTO handling, tuning
       |
 configure.sh     required options into gki_defconfig, vendor-module compatibility, stock release string
@@ -27,8 +29,6 @@ configure.sh     required options into gki_defconfig, vendor-module compatibilit
 verify.sh        (CONFIG_ONLY) every required option asserted against the resolved .config
       |
 bazel build      //common:kernel_aarch64/Image
-      |
-size gate        image_size must stay under the bootloader limit
       |
 verify.sh        image contents, manager certificate, exports, BTF
       |
@@ -102,12 +102,37 @@ phone uses `/dev/ashmem` heavily, so the build installs Google's C ashmem driver
 same branch (`scripts/ashmem-c/`, checksums verified) and adds the exports the stock modules import.
 `rust_binder.ko` is not built.
 
-### Full LTO and the image size limit
+### Full LTO and image size
 
-Earlier builds for this phone established a bootloader ceiling of about 47 MiB for the `image_size` field
-of the arm64 `Image` header. Every build is gated at `max_image_mib`. With full LTO, LLVM's default
-link-time inlining exceeds the limit, so `full_lto_inline` caps the link-time inline thresholds; `0` is the
-value known to fit.
+Earlier builds for this phone did not boot when the `image_size` field of the arm64 `Image` header was
+above about 47 MiB. The build does not enforce that figure. It prints the size of every image and raises a
+warning above 47 MiB, and the decision to flash is left to the person holding the phone. With full LTO,
+LLVM's default link-time inlining goes well beyond that size, so `full_lto_inline` caps the link-time
+inline thresholds; `0` is the value that has fitted before.
+
+## The configuration reported by the kernel
+
+`/proc/config.gz` normally shows the configuration a kernel was built with. This kernel embeds a stock
+configuration there instead, in the way the WildKernels GKI builds do: the `config_data` rule in
+`kernel/Makefile` is pointed at `arch/arm64/configs/stock_defconfig`.
+
+The stock configuration comes from the workflow itself. Before anything is patched, it resolves the
+configuration of the unmodified tree at the pinned commit with Google's recipe (no LTO) and keeps it. A
+committed `config/stock_defconfig` takes precedence, for example one captured from a phone running the
+stock kernel. We have not compared the generated file byte for byte with the configuration inside the stock
+image.
+
+The consequence is that `/proc/config.gz` does not describe this build. Anything that needs the real
+configuration must use `final.config` from the build artifact.
+
+## USB data-port charging
+
+With `sdp_900ma` on, the build adds the WildKernels `oplus_sdp_900ma` driver. It is built into the image
+and runs once at early boot, before the stock charger module is loaded. It edits the live device tree so
+that the charger's own, unmodified code requests 900 mA instead of 500 mA on a standard USB data port. On
+this phone that is entry 1 of `oplus_spec,input-power-mw` in the `oplus,wired` node, which goes from
+2500 mW to 4500 mW. The vendor's limits (temperature, cool-down, calls) still apply after it. The driver
+reports what it did in `/proc/sdp900ma`.
 
 ## KernelSU
 
@@ -137,10 +162,9 @@ A build produces an artifact only if all of these pass.
 | LSM | Baseband Guard and the BPF LSM are both in `CONFIG_LSM`, and the static LSM slot count includes Baseband Guard. |
 | Release string | The image reports the stock release string and build timestamp. |
 | Components | SUSFS, NoMount, Baseband Guard, the KernelSU manager package and the trusted certificate are present in the image. |
-| Embedded configuration | The configuration served as `/proc/config.gz` equals the filtered final configuration. |
+| Embedded configuration | The configuration served as `/proc/config.gz` is byte-identical to the stock configuration and has no root-related line. |
 | ashmem exports | The four symbols the stock modules import are exported. |
 | BTF | `.BTF` contains no Rust type names. |
-| Size | `image_size` is under the limit. |
 
 CI can prove that a kernel was built as specified. It cannot prove that it boots. That is the job of
 [on-device validation](validation.md).

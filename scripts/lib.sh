@@ -81,6 +81,7 @@ required_config() {
     echo
     echo "# ---- added by required_config() in scripts/lib.sh from the workflow inputs ----"
     if [ "${WITH_NTSYNC:-false}" = true ]; then echo "CONFIG_NTSYNC=y"; fi
+    if [ "${WITH_SDP_900MA:-true}" = true ]; then echo "CONFIG_OPLUS_SDP_900MA=y"; fi
     # Stock leaves this off. It only changes the default of workqueue.power_efficient: work queued on
     # WQ_POWER_EFFICIENT workqueues may run on any CPU that is already awake.
     if [ "${WITH_WQ_POWER_EFFICIENT:-true}" = true ]; then

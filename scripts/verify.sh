@@ -60,12 +60,18 @@ case ",$lsm," in *,baseband_guard,*) ;; *) bad "baseband_guard missing from CONF
 case ",$lsm," in *,bpf,*) ;; *) bad "bpf missing from CONFIG_LSM" ;; esac
 grep -q 'BBG_ENABLED' include/linux/lsm_count.h 2>/dev/null || grep -q 'BBG_ENABLED' common/include/linux/lsm_count.h || bad "BBG not counted in MAX_LSM_COUNT"
 
-say "3b. /proc/config.gz filter (what the phone will show), run on the final config"
-awk -f "$HERE/scripts/config_stealth.awk" "$CFG" > "$OUT/proc-config.expected.txt"
-if grep -nE 'CONFIG_KSU|CONFIG_KPM|NOMOUNT|CONFIG_BBG|SUSFS|KernelSU|SukiSU|baseband' "$OUT/proc-config.expected.txt"; then
-  bad "config_stealth.awk leaves root-related lines in the config"
+say "3b. configuration to embed for /proc/config.gz (stock, not this build's own)"
+STOCK_EMB="$WORK/stock.embedded.config"
+if [ ! -s "$STOCK_EMB" ]; then
+  bad "no stock configuration was installed by integrate.sh ($STOCK_EMB)"
 else
-  echo "ok: filtered config has no root-related line ($(wc -l < "$CFG") -> $(wc -l < "$OUT/proc-config.expected.txt") lines)"
+  cp "$STOCK_EMB" "$OUT/proc-config.expected.txt"
+  if grep -nE 'CONFIG_KSU|CONFIG_KPM|NOMOUNT|CONFIG_BBG|SUSFS|KernelSU|SukiSU|baseband' "$STOCK_EMB"; then
+    bad "the stock configuration contains root-related lines"
+  else
+    echo "ok: stock configuration, $(wc -l < "$STOCK_EMB") lines, no root-related line (this build's own: $(wc -l < "$CFG") lines)"
+  fi
+  head -n 3 "$STOCK_EMB" | grep -E 'Kernel Configuration' || bad "stock configuration has no kernel-configuration header"
 fi
 
 if [ "${CONFIG_ONLY:-0}" = 1 ]; then
@@ -76,13 +82,14 @@ fi
 say "4. Image contents: release string, KernelSU manager identity, embedded /proc/config.gz"
 WANT_NTSYNC=0; [ "${WITH_NTSYNC:-false}" = true ] && WANT_NTSYNC=1
 WANT_HIDE_ADB=0; [ "${WITH_HIDE_ADB:-true}" = true ] && WANT_HIDE_ADB=1
+WANT_SDP=0; [ "${WITH_SDP_900MA:-true}" = true ] && WANT_SDP=1
 # The certificate the kernel trusts is whatever integrate.sh left in KernelSU's Kbuild.
 WANT_CERT=$(sed -n 's/^KSU_EXPECTED_HASH[[:space:]]*?=[[:space:]]*//p' "$KROOT/KernelSU/kernel/Kbuild" | head -1)
 [ -n "$WANT_CERT" ] || bad "KSU_EXPECTED_HASH not found in KernelSU Kbuild"
-python3 -I - "$IMG" "$STOCK_RELEASE" "$WANT_CERT" "$WANT_NTSYNC" "$OUT/proc-config.embedded.txt" "$OUT/proc-config.expected.txt" "$STOCK_UTS_TIMESTAMP" "$WANT_HIDE_ADB" <<'PY' || fail=1
+python3 -I - "$IMG" "$STOCK_RELEASE" "$WANT_CERT" "$WANT_NTSYNC" "$OUT/proc-config.embedded.txt" "$OUT/proc-config.expected.txt" "$STOCK_UTS_TIMESTAMP" "$WANT_HIDE_ADB" "$WANT_SDP" <<'PY' || fail=1
 import gzip, re, sys
 img = open(sys.argv[1], "rb").read()
-stock, cert, want_ntsync, emb_out, expected, stock_ts, want_hide_adb = sys.argv[2:9]
+stock, cert, want_ntsync, emb_out, expected, stock_ts, want_hide_adb, want_sdp = sys.argv[2:10]
 ok = True
 m = re.search(rb"Linux version (6\.\S+)", img)
 rel = m.group(1).decode() if m else None
@@ -114,6 +121,8 @@ if want_ntsync == "1":
     needles.append((b"ntsync", "NTSync"))
 if want_hide_adb == "1":
     needles.append((b"jdwp-control", "ADB/JDWP socket filter"))
+if want_sdp == "1":
+    needles.append((b"oplus_sdp_900ma", "900 mA USB data-port charging"))
 for needle, why in needles:
     c = img.count(needle)
     print(f"{why:30s} {'ok' if c else 'MISSING'} ({c} hits)")
@@ -142,10 +151,10 @@ else:
         print(f"embedded /proc/config.gz        ok ({len(cfg.splitlines())} lines, no root-related line)")
     exp = open(expected).read()
     if cfg == exp:
-        print("embedded config == filtered final .config (byte-identical)")
+        print("embedded config == stock configuration (byte-identical)")
     else:
         a, b = set(cfg.splitlines()), set(exp.splitlines())
-        print(f"NOTE: embedded config differs from the filtered final .config in {len(a ^ b)} line(s) (informational)")
+        print(f"FAIL: embedded config differs from the stock configuration in {len(a ^ b)} line(s)"); ok = False
 sys.exit(0 if ok else 1)
 PY
 

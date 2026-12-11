@@ -15,9 +15,19 @@ Notable changes to this project. Dates are UTC.
 - `tuning_skip` input. `reduce_freeze_timeout` and `increase_ext4_default_commit_age` are left out by
   default.
 - `wq_power_efficient` input (on by default) and `sched_slice` input (off by default).
+- `sdp_900ma` input (on by default): 900 mA on USB data ports through the WildKernels `oplus_sdp_900ma`
+  driver.
 - Documentation: building, flashing, design, tuning, validation and security.
 - Device observations from a OnePlus 15R on the target firmware (2026-12-11), recorded in
   `docs/tuning.md`.
+
+### Changed
+
+- `/proc/config.gz` now reports a stock configuration, resolved from the unmodified tree in the same run,
+  instead of a filtered copy of the build's own configuration (the WildKernels approach).
+- The adbd and JDWP socket filter is applied from the WildKernels patch when it applies to the tree, with
+  the anchor-based script as fallback.
+- The image size check no longer fails the build. The size is printed, with a warning above 47 MiB.
 
 ### Decided against
 

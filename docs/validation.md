@@ -57,7 +57,9 @@ T (two base tuning patches left out, power-efficient workqueues on).
 Expected output:
 
 - `uname -r` and `/proc/version` report the stock release string.
-- `root-related lines visible in /proc/config.gz: 0`.
+- `root-related lines visible in /proc/config.gz: 0`. The file shows stock values by design, for example
+  `CONFIG_LTO_NONE=y`.
+- `/proc/sdp900ma` reports the SDP entry going from 2500 mW to 4500 mW (when `sdp_900ma` is on).
 - About 684 loaded modules.
 - No `Oops`, `CFI failure`, `Unknown symbol` or `disagrees about version` lines.
 - `Protected symbol` lines for the six modules listed in [design.md](design.md) are expected.

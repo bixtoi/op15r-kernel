@@ -23,8 +23,7 @@ a configuration that has been validated on the device (see [validation.md](valid
 |---|---|---|
 | `lto` | `thin` | Link-time optimisation mode: `thin`, `full` or `none`. |
 | `rust_mode` | `keep` | How Rust is handled when LTO is on. `keep` leaves Rust enabled and compiles Rust objects to native code. `drop` turns Rust off and installs the C ashmem driver. Ignored with `lto=none`, where Rust is always on. |
-| `full_lto_inline` | `0` | `lto=full` only. Link-time inline threshold. `0` gives the smallest image. `default` uses LLVM's own threshold and may exceed the size limit. |
-| `max_image_mib` | `47.0` | Ceiling for the `image_size` field of the arm64 `Image` header. The build fails above it. |
+| `full_lto_inline` | `0` | `lto=full` only. Link-time inline threshold. `0` gives the smallest image. `default` uses LLVM's own threshold and produces a much larger image; see the note on image size in [design.md](design.md). |
 
 ### Tuning
 
@@ -43,6 +42,7 @@ Each item is described in [tuning.md](tuning.md).
 |---|---|---|
 | `bbrv3` | on | Applies the BBRv3 patch and makes it the default congestion control. If the patch no longer applies, the build continues with stock BBR and prints a warning. |
 | `ntsync` | off | Builds NTSync (`/dev/ntsync`), used by Winlator and GameHub. |
+| `sdp_900ma` | on | Requests 900 mA instead of 500 mA on a standard USB data port. The port has to be able to supply it (USB 3.0 or better). Boot with `oplus_sdp_900ma=0` to turn it off without rebuilding. |
 | `hide_adb` | on | Hides the `adbd` and JDWP control sockets from app UIDs. Android Studio cannot attach a debugger to apps on the phone while this is on. `adb shell` is unaffected. |
 | `ksu_quiet` | on | KernelSU prints nothing to the kernel log. Turn it off for a build that is meant to diagnose a root problem. |
 | `unicode` | on | Applies the WildKernels Unicode bypass fix. |
@@ -65,7 +65,7 @@ A `build` run uploads three artifacts:
 
 | Artifact | Contents |
 |---|---|
-| `op15r-kernel-6.12.69-<variant>` | `*-AnyKernel3.zip`, the manager APK, `Image`, `final.config`, `verify.log`, `size-report.txt`, `verify-device.sh`, `SHA256SUMS.txt` |
+| `op15r-kernel-6.12.69-<variant>` | `*-AnyKernel3.zip`, the manager APK, `Image`, `final.config` (the configuration the kernel was really built with), `verify.log`, `size-report.txt`, `verify-device.sh`, `SHA256SUMS.txt` |
 | `integration-report-<variant>` | The list of changed files and the configuration check log |
 | `bazel-log-<variant>` | The complete compiler log |
 

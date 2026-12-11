@@ -17,6 +17,8 @@ KSUD=/data/adb/ksud; [ -x "$KSUD" ] || KSUD=ksud
 pm list packages 2>/dev/null | grep -E 'me.weishu.kernelsu' || echo "KernelSU manager package not installed"
 
 echo "=== /proc/config.gz ==="
+# By design this is a stock configuration, not this build's own (which is final.config in the build
+# artifact). The lines below therefore show stock values, for example CONFIG_LTO_NONE=y.
 CFG=$(zcat /proc/config.gz 2>/dev/null)
 echo "$CFG" | grep -E '^CONFIG_(LTO_CLANG_(FULL|THIN)|LTO_NONE|RUST|AUTOFDO_CLANG|NTSYNC|ASHMEM|PREEMPT|HZ|DEFAULT_TCP_CONG|DEFAULT_NET_SCH|WQ_POWER_EFFICIENT_DEFAULT|MODULE_SIG_PROTECT)='
 LEAKS=$(echo "$CFG" | grep -cE 'CONFIG_KSU|CONFIG_KPM|NOMOUNT|CONFIG_BBG|SUSFS|KernelSU|SukiSU|baseband')
@@ -31,6 +33,9 @@ sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc vm.vfs_cache_press
 [ -r /sys/module/workqueue/parameters/power_efficient ] && echo "workqueue.power_efficient: $(cat /sys/module/workqueue/parameters/power_efficient)"
 [ -r /sys/power/pm_freeze_timeout ] && echo "pm_freeze_timeout: $(cat /sys/power/pm_freeze_timeout) ms (OnePlus init sets 10000)"
 [ -r /sys/kernel/mm/lru_gen/enabled ] && echo "lru_gen enabled: $(cat /sys/kernel/mm/lru_gen/enabled) (the OnePlus memory daemon sets 0x0000)"
+
+echo "=== CHARGING ==="
+[ -r /proc/sdp900ma ] && { echo "/proc/sdp900ma:"; cat /proc/sdp900ma; } || echo "/proc/sdp900ma not present (900 mA data-port charging is off in this build)"
 
 echo "=== SUSPEND ==="
 for f in success fail failed_freeze failed_suspend last_failed_step; do

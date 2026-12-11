@@ -34,6 +34,8 @@ SELinux is not modified by the kernel build.
 | `MODULE_SIG_PROTECT` off | Required for the stock `system_dlkm` modules to load on a kernel that cannot verify Google's signature. |
 | `adbd` and JDWP sockets hidden from apps (`hide_adb`) | Android Studio cannot attach a debugger to apps on the phone. |
 | KernelSU log output off (`ksu_quiet`) | Root-related problems leave no trace in the kernel log. Build with it off to diagnose them. |
+| `/proc/config.gz` reports a stock configuration | Tools and people reading it see stock values, not this build's. Use `final.config` from the artifact. |
+| 900 mA on USB data ports (`sdp_900ma`) | A USB 2.0 port is specified for 500 mA. Use a port that can supply 900 mA, or turn the input off. |
 
 ## What is added
 
@@ -44,7 +46,8 @@ SELinux is not modified by the kernel build.
 
 ## Root concealment and its limits
 
-The build includes SUSFS, NoMount, a filter for `/proc/config.gz`, and the socket filter described above.
+The build includes SUSFS, NoMount, a stock configuration in place of the real one in `/proc/config.gz`,
+and the socket filter described above.
 They reduce how visible root is to ordinary apps. They are not a guarantee. Apps and online games that
 prohibit rooted devices may detect the modification by other means and may refuse to run or restrict
 accounts. This project makes no claim about any specific app, and using it with such apps is the user's
