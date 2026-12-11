@@ -84,7 +84,7 @@ Add a row to **Results** below with the date, the workflow run, the variant, and
 
 | Date | Run | Variant | Outcome |
 |---|---|---|---|
-| 2026-12-11 | [48785615911](https://github.com/bixtoi/op15r-kernel/actions/runs/48785615911) | Full LTO, Rust dropped | Boots. See "First boot of the full-LTO build" below. |
+| 2026-12-11 | [48785615911](https://github.com/bixtoi/op15r-kernel/actions/runs/48785615911) | Full LTO, Rust dropped | Boots; three boots so far. One of them came up on the `powersave` governor. See below. |
 
 ### First boot of the full-LTO build (2026-12-11)
 
@@ -120,6 +120,14 @@ Findings that need follow-up:
   (`new_slab`: a OnePlus scheduling-information module allocates with `__GFP_ZERO` from a cache that has a
   constructor). All are raised by vendor code running against unmodified kernel code, so the stock kernel
   is expected to show them too; that has not been checked.
+- **One boot out of three came up on the `powersave` governor.** On the second boot both cpufreq policies
+  were on `powersave` at 384 MHz and the phone was barely usable. The Qualcomm post-boot script
+  (`init.kernel.post_boot-alor.sh`) sets that governor as a fallback when it does not recognise the CPU
+  layout, and none of its normal settings had been applied. Running the same script again by hand
+  restored `walt` immediately. On the third boot, watched every quarter second from 7 s, the script ran
+  at boot-completed and set `walt` correctly. In the script's SELinux context every file it reads is
+  readable, and no CPU went offline in the log. The trigger on the second boot is **not known**; it was
+  the first boot after the manager app was replaced. `verify-device.sh` now prints the governor.
 - **Leftovers of a previous root solution can load at the first boot.** On the test phone the previous
   solution's daemon was still installed during the first boot and loaded its own kernel module. See
   [flashing.md](flashing.md).

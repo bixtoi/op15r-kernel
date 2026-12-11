@@ -51,6 +51,14 @@ echo "BTF: $(ls -la /sys/kernel/btf/vmlinux 2>&1)"
 ls -la /dev/ashmem* /dev/ntsync 2>&1
 lsmod | grep -E '^(rust_binder|zram) ' || true
 
+echo "=== CPU FREQUENCY ==="
+# The vendor post-boot script sets "walt". "powersave" means that script took its fallback path and the
+# phone is pinned to its lowest frequency: reboot, or run  sh /vendor/bin/init.kernel.post_boot.sh  as root.
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+  echo "$(basename $p): governor=$(cat $p/scaling_governor) cur=$(cat $p/scaling_cur_freq) max=$(cat $p/scaling_max_freq)"
+done
+echo "core_ctl enabled: $(cat /sys/devices/system/cpu/cpu0/core_ctl/enable 2>/dev/null) (1 after the post-boot script has run)"
+
 echo "=== SCHEDULER AND BTF ==="
 echo "sched_ext: state=$(cat /sys/kernel/sched_ext/state 2>/dev/null) enable_seq=$(cat /sys/kernel/sched_ext/enable_seq 2>/dev/null) (enable_seq counts how often a BPF scheduler was enabled since boot)"
 echo "BTF objects in /sys/kernel/btf: $(ls /sys/kernel/btf 2>/dev/null | wc -l) (vmlinux plus the modules whose BTF matched this kernel)"
