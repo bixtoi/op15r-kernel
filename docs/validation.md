@@ -7,9 +7,9 @@ OnePlus 15R running the target firmware. This page defines the procedure and rec
 
 | Variant | Inputs | CI | Device |
 |---|---|---|---|
-| ThinLTO, Rust kept | defaults | Dry run passes ([run 48780415217](https://github.com/bixtoi/op15r-kernel/actions/runs/48780415217)) | **Not yet flashed** |
+| ThinLTO, Rust kept | defaults | Build passes, image 44.69 MiB ([run 48785599965](https://github.com/bixtoi/op15r-kernel/actions/runs/48785599965)) | **Not yet flashed** |
 | ThinLTO, Rust kept, shorter slice | `sched_slice` on | Not yet built | Not yet flashed |
-| Full LTO, Rust dropped | `lto=full`, `rust_mode=drop`, `full_lto_inline=0` | Not yet built | Not yet flashed |
+| Full LTO, Rust dropped | `lto=full`, `rust_mode=drop`, `full_lto_inline=0` | Build passes, image 43.50 MiB ([run 48785615911](https://github.com/bixtoi/op15r-kernel/actions/runs/48785615911)) | **Not yet flashed** |
 | No LTO | `lto=none` | Not yet built | Not yet flashed |
 
 No build from this repository has been booted on the device. Update this table with every result,
